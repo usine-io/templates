@@ -2,7 +2,7 @@
 # lib.sh — helpers communs aux scripts de backup Spark.
 #
 # GÉNÉRIQUE : aucun nom de client en dur. Le nom de projet Compose est résolu
-# depuis `name:` dans docker-compose.yml, et les conteneurs/volumes sont
+# depuis `name:` dans compose.yml, et les conteneurs/volumes sont
 # retrouvés via les LABELS Docker Compose (robuste, indépendant du nommage
 # hyphen/underscore selon la version de compose). Vocation : remonter tel quel
 # dans spark-kit/templates.
@@ -16,7 +16,7 @@ set -euo pipefail
 # --- chemins -----------------------------------------------------------------
 BACKUP_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INFRA_DIR="$(cd "$BACKUP_LIB_DIR/../.." && pwd)"      # infra/scripts/backup -> infra
-COMPOSE_FILE="$INFRA_DIR/docker-compose.yml"
+COMPOSE_FILE="$INFRA_DIR/compose.yml"
 
 # --- nom de projet -----------------------------------------------------------
 PROJECT="${SPARK_PROJECT:-$(awk '/^name:/{print $2; exit}' "$COMPOSE_FILE" 2>/dev/null)}"

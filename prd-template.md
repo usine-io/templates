@@ -5,7 +5,7 @@
 > Les sections marquées *(facultatif)* peuvent être omises sur un POC trivial — mais expliquer pourquoi en haut du document.
 > Inspiré du PRD bien structuré `wiki/topics/veille-prd.md`. Lire avant rédaction : `wiki/topics/manifeste-spark.md` (vision, niveaux 1-7) et la ou les fiches-logiciel des systèmes touchés (`discovery/fiches/*.md`).
 
-> **Frontmatter = source unique de vérité du PRD.** Le frontmatter YAML ci-dessous contient toutes les métadonnées d'identité, de contexte, de cycle de vie et d'affichage. Un tracker NocoDB optionnel peut lire ces frontmatters pour produire un miroir Kanban/Liste via un workflow n8n de sync — il ne stocke jamais d'info que le `.md` ne porte pas. Conséquence : pour changer le statut d'un PRD, on édite ici et on commit. Pas d'UI Kanban à éditer.
+> **Frontmatter = source unique de vérité du PRD.** Le frontmatter YAML ci-dessous contient toutes les métadonnées d'identité, de contexte, de cycle de vie et d'affichage. Un tracker optionnel (tables de la base `spark`, alimentées par un workflow n8n de sync) peut lire ces frontmatters — il ne stocke jamais d'info que le `.md` ne porte pas. Conséquence : pour changer le statut d'un PRD, on édite ici et on commit. Pas d'UI Kanban à éditer.
 
 ---
 
@@ -34,7 +34,7 @@ approved_at:                              # rempli quand `review` → `approved`
 started_at:                               # rempli quand `approved` → `implementing`
 live_at:                                  # rempli quand `implementing` → `live`
 retired_at:                               # rempli quand `live` → `retired` ou `* → rejected`
-amended_at: []                            # dates des amendements (§12), ex: [2026-10-05] — le status ne change pas
+amended_at: []                            # dates des amendements (§12), ex: [AAAA-MM-JJ] — le status ne change pas
 ---
 
 # PRD POC — {{Nom du POC}}
@@ -74,7 +74,7 @@ amended_at: []                            # dates des amendements (§12), ex: [2
 
 ## 3. Sources de vérité et flux de données
 
-> ⚠️ Rappel archi (cf. [`spark-kit/spark-kit` README §2.2](https://github.com/spark-kit/spark-kit)) : les sources de vérité business sont **les systèmes métier du client**. NocoDB est staging / nouvelle source pour des données qui n'existaient nulle part. n8n est le bridge contrôlé.
+> ⚠️ Rappel archi (cf. [`spark-kit/spark-kit` README §2.2](https://github.com/spark-kit/spark-kit)) : les sources de vérité business sont **les systèmes métier du client**. Les tables de la base `spark` sont le staging / la nouvelle source pour des données qui n'existaient nulle part. n8n est le bridge contrôlé.
 
 ### 3.1 Systèmes métier touchés (sources de vérité business)
 
@@ -83,13 +83,13 @@ amended_at: []                            # dates des amendements (§12), ex: [2
 | {{ex: MonLogiciel}} | {{diagnostic phones}} | {{webhook sortant JSON}} | legacy → Spark | `discovery/fiches/mon-logiciel.md` |
 | {{ex: Google Sheets ERP}} | {{ERP de fortune}} | {{Sheets API v4}} | bidirectionnel | `discovery/fiches/google-sheets-erp.md` |
 
-### 3.2 Surface NocoDB (staging / écrans côté Spark)
+### 3.2 Base `spark` (staging / écrans côté Spark)
 
 **Tables nouvelles ou modifiées** :
 
 | Table | Type | Rôle |
 |---|---|---|
-| {{ex: phones_diag}} | nouvelle | {{cache des résultats MonLogiciel, append-only}} |
+| {{ex: diagnostics}} | nouvelle | {{cache des résultats MonLogiciel, append-only}} |
 | {{ex: phones_state}} | nouvelle | {{état courant + historique par IMEI}} |
 
 **Vues / écrans** :
@@ -100,7 +100,7 @@ amended_at: []                            # dates des amendements (§12), ex: [2
 
 | Workflow | Trigger | Action | Brique playbook |
 |---|---|---|---|
-| {{ex: mon-logiciel-ingest}} | {{webhook MonLogiciel}} | {{INSERT NocoDB phones_diag + UPDATE phones_state}} | `n8n-webhook-in` + `n8n-nocodb-bridge` *(chantier A — à créer)* |
+| {{ex: mon-logiciel-ingest}} | {{webhook MonLogiciel}} | {{INSERT diagnostics + UPDATE etat_equipement (credential `spark-app-rw`)}} | `n8n-webhook-in` + `n8n-postgres-bridge` *(à créer)* |
 
 > Détailler en pseudo-code uniquement à l'échelle qui sert la décision archi. L'implémentation détaillée ne va pas dans le PRD — elle vit dans le repo de site (workflows n8n exportés JSON, scripts).
 
@@ -110,8 +110,8 @@ amended_at: []                            # dates des amendements (§12), ex: [2
 
 | Rôle | Personnes | Action attendue | Surface |
 |---|---|---|---|
-| {{ex: Opérateur réception}} | {{3 techniciens}} | {{scanner les IMEI à l'arrivée}} | {{tablette → écran NocoDB form}} |
-| {{ex: Chef d'atelier}} | {{prenom}} | {{voir le pipeline de la journée}} | {{vue "Aujourd'hui"}} |
+| {{ex: Opérateur réception}} | {{3 techniciens}} | {{scanner les numéros de série à l'arrivée}} | {{tablette → page statique `apps/<nom>/` + webhook n8n}} |
+| {{ex: Chef d'atelier}} | {{prenom}} | {{voir le pipeline de la journée}} | {{page statique « Aujourd'hui »}} |
 | {{ex: Direction}} | {{dirigeant}} | {{stats hebdo}} | {{vue analytics}} |
 
 ---
@@ -123,7 +123,7 @@ amended_at: []                            # dates des amendements (§12), ex: [2
 
 - {{ex: temps gagné par jour : objectif 1h30, mesuré par chrono champion semaine 1 et semaine 4}}
 - {{ex: élimination du copier-coller : 0 saisie manuelle sur ≥ 95 % des cas mesurés}}
-- {{ex: latence event → NocoDB visible : < 30 s sur 99e percentile}}
+- {{ex: latence event → donnée visible en base : < 30 s sur 99e percentile}}
 
 ### 5.2 Critères qualitatifs
 - {{ex: champion interne dit "je gagne du temps" sans qu'on le sollicite}}
@@ -146,7 +146,7 @@ amended_at: []                            # dates des amendements (§12), ex: [2
 | Contrainte | Cible | Mesure |
 |---|---|---|
 | Volume {{event/jour}} | {{ex: ≤ 200}} | {{logs n8n}} |
-| Latence | {{ex: < 30s p99}} | {{Uptime Kuma + n8n exec time}} |
+| Latence | {{ex: < 30s p99}} | {{durée d'exécution n8n}} |
 | Fenêtre de maintenance | {{ex: nuit + WE}} | {{accord avec champion}} |
 | Disponibilité | {{ex: heures ouvrées 7h-18h, lundi-vendredi}} | {{monitoring}} |
 
@@ -155,7 +155,7 @@ amended_at: []                            # dates des amendements (§12), ex: [2
 ## 7. Sécurité et confidentialité
 
 - **Données sensibles touchées** : {{ex: IMEI = identifiants techniques, pas perso. RGPD : N/A pour ce POC}}
-- **Stockage** : LAN-only, NocoDB sur Spark Mac Mini, pas de cloud externe
+- **Stockage** : LAN-only, Postgres sur le serveur Spark, pas de cloud externe
 - **Auth/secrets côté Spark** : credentials chiffrés via `N8N_ENCRYPTION_KEY` (cf. archi-technique §4.1)
 - **Auth côté legacy** : {{ex: token API MonLogiciel, scope minimal lecture, rotation manuelle tous les 6 mois}}
 - **Backup** : couvert par la stratégie 3-2-1 du site (cf. archi-technique §2.3)
@@ -191,8 +191,8 @@ amended_at: []                            # dates des amendements (§12), ex: [2
 
 ### 9.1 Briques playbooks utilisées
 
-- {{`n8n-webhook-in`}} *(chantier A — à créer)*
-- {{`n8n-nocodb-bridge`}} *(chantier A — à créer)*
+- {{`n8n-webhook-in`}} *(à créer)*
+- {{`n8n-postgres-bridge`}} *(à créer)*
 - {{...}}
 
 ### 9.2 Étapes
@@ -200,7 +200,7 @@ amended_at: []                            # dates des amendements (§12), ex: [2
 | # | Étape | Durée | Livrable | Owner |
 |---|---|---|---|---|
 | 1 | {{Setup credentials MonLogiciel côté n8n}} | {{30 min}} | {{credential vault entry}} | {{Atelier B}} |
-| 2 | {{Création tables NocoDB}} | {{1h}} | {{schéma + données fictives}} | {{Atelier B}} |
+| 2 | {{Création des tables (migration SQL)}} | {{1h}} | {{schéma + données fictives}} | {{Atelier B}} |
 | 3 | {{Workflow n8n ingest}} | {{2h}} | {{flow JSON exporté + commité}} | {{Atelier B}} |
 | 4 | {{Test bout-en-bout avec champion}} | {{1h}} | {{validation sur 5 cas réels}} | {{champion + Atelier B}} |
 | 5 | {{Mise en service + monitoring 1 semaine}} | {{1 sem}} | {{rapport hebdo + ajustements}} | {{champion}} |
@@ -230,7 +230,7 @@ amended_at: []                            # dates des amendements (§12), ex: [2
 ## 11. Annexes
 
 ### Sources documentaires
-- Rapport d'onboarding : {{lien interne, ex: `discovery/onboarding/visite-2026-MM-DD.md`}}
+- Rapport d'onboarding : {{lien interne, ex: `discovery/onboarding/visite-AAAA-MM-JJ.md`}}
 - Fiches-logiciel : `discovery/fiches/{{...}}.md`
 - Manifeste & archi : `wiki/topics/manifeste-spark.md`, `wiki/topics/architecture-technique.md`
 
@@ -272,8 +272,8 @@ amended_at: []                            # dates des amendements (§12), ex: [2
   C'est l'analyse d'impact (§8bis) qui dit quels PRD sont touchés, donc lequel des trois cas s'applique.
 - **Rédaction par un agent (mode autonome)** : le PRD s'arrête à `review` ; le passage `review → approved` est la validation de l'owner. Exigences : §8bis rempli (sources citées), §5.3 entièrement en assertions, hypothèses en §8/§10, aucune décision métier inventée.
 - **Statuts (lifecycle complet)** :
-  - `idea` : capture brute, pas encore promue. Pas obligé d'avoir un `slug` ou un fichier — peut vivre uniquement dans le tracker NocoDB en attendant.
+  - `idea` : capture brute, pas encore promue. Pas obligé d'avoir un `slug` ou un fichier — peut vivre uniquement dans le tracker en attendant.
   - `draft` (rédaction) → `review` (relu champion + Atelier B) → `approved` (go pour implémenter) → `implementing` (en cours) → `live` (en prod, monitoring) → `retired` (POC arrêté ou remplacé).
   - `rejected` : terminal alternatif depuis `idea` ou `draft` — note la raison dans une §11 Annexes ou en commentaire.
-- **Dates de transition (`*_at`)** : à remplir à chaque transition. Convention ISO `YYYY-MM-DD` ou `YYYY-MM-DDTHH:MM:SSZ`. Ce sont elles que le tracker NocoDB lit pour son timeline / calendar.
+- **Dates de transition (`*_at`)** : à remplir à chaque transition. Convention ISO `YYYY-MM-DD` ou `YYYY-MM-DDTHH:MM:SSZ`. Ce sont elles que le tracker lit pour sa chronologie.
 - **Frontmatter complet = condition d'apparition propre dans le tracker.** Un champ manquant n'est pas bloquant (le tracker affiche `null`), mais c'est moins lisible. Au minimum : `title`, `slug`, `status`, `niveau_spark`, `domaine`, `owner`.

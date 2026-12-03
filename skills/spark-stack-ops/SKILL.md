@@ -1,33 +1,29 @@
 ---
 name: spark-stack-ops
-description: Exploiter et diagnostiquer la stack Spark (Caddy, Docker/Colima, Cloudflare tunnel, Postgres, secrets). Use when editing docker-compose/Caddyfile/volumes, sizing Colima, managing the Cloudflare tunnel, rotating/handling secrets, resyncing a Postgres password, or diagnosing a container (crashloop, 502, "ma modif n'apparait pas", restart needed). Couvre NC_DB_JSON, bind mounts C1-C6, tunnel pattern A, hygiène secrets.
+description: Exploiter et diagnostiquer la stack Spark (Caddy, Docker/Colima, Cloudflare tunnel, Postgres, secrets). Use when editing docker-compose/Caddyfile/volumes, sizing Colima, managing the Cloudflare tunnel, rotating/handling secrets, resyncing a Postgres password, or diagnosing a container (crashloop, 502, "ma modif n'apparait pas", restart needed). Couvre mots de passe des rôles Postgres, bind mounts C1-C6, tunnel pattern A, hygiène secrets.
 metadata:
   spark:
     layer: ops
-    source: spark-pitfalls-catalog (C1-C6) + INCIDENTS 2026-05-05 + CLAUDE.md
-    services: "Caddy, n8n, NocoDB, Postgres16, cloudflared"
+    source: pièges C1-C6 + spark-kit/INCIDENTS.md + CLAUDE.md
+    services: "Caddy, n8n, Postgres16, cloudflared"
 ---
 
 # Exploitation de la stack Spark — ops & pièges
 
-> Pour **opérer** la stack (pas pour modéliser des données ni construire des endpoints → voir `spark-nocodb-v3-patterns` / `spark-n8n-pseudo-api`).
+> Pour **opérer** la stack (pas pour modéliser des données ni construire des endpoints → voir `spark-postgres-patterns` / `spark-n8n-pseudo-api`).
 > Guides de setup détaillés : `docs/caddy.md`, `docs/cloudflared.md`, `docs/cf-access.md`, `spark-kit/SECURITY.md`.
 
 ---
 
-## 🚨 NocoDB : toujours `NC_DB_JSON`, jamais `NC_DB` (INC-2026-05-05)
+## 🚨 Mots de passe des rôles Postgres
 
-`NC_DB="pg://…&p=XXX&d=…"` **URL-décode** le password. Si `NOCODB_DB_PASSWORD` (généré par `openssl rand -base64`) contient `&`, `=`, `+`, `%`… → **auth fail Postgres en boucle**, `nocodb` en `Restarting`, 502 public.
-
-- **Toujours** `NC_DB_JSON` (objet JSON, pas de parsing URL).
-- **Enforcer un alphabet secret URL-safe** à la génération (`spark-bootstrap.sh` / `setup-skeleton/00-generer-secrets-env`).
-- **Resync d'un password driftié** : `init-db.sh` ne se rejoue pas après le 1er boot. Resynchroniser **depuis l'intérieur du container postgres** (jamais `source .env` côté host) :
+`init-db.sh` ne se rejoue **jamais** après le premier démarrage : changer un mot de passe dans le `.env` ne change pas celui de la base.
+- Les secrets générés par `init-env.sh` sont en `A-Za-z0-9` (ils sont interpolés dans le SQL d'init) : une valeur saisie à la main respecte cet alphabet.
+- **Resync d'un mot de passe** : depuis l'intérieur du conteneur postgres (jamais `source .env` côté hôte) :
   ```bash
-  docker exec -it <prefix>-postgres-1 \
-    psql -U postgres -c "ALTER USER nocodb WITH ENCRYPTED PASSWORD '…';"
+  docker compose exec -T postgres psql -U postgres -c "ALTER ROLE app_rw PASSWORD '…';"
   ```
-
----
+  puis mettre à jour la credential n8n correspondante (la supprimer et la recréer par `n8n-api.sh credential-postgres`).
 
 ## 🚨 Bind mounts Caddy — quand faut-il restart ? (C1/C2/C5)
 
@@ -72,10 +68,10 @@ docker-compose -p <prefix> restart caddy
 
 ## Hygiène des secrets
 
-- **Jamais** afficher la valeur d'un secret en sortie de tool/message — surtout `CF_API_TOKEN` (scope DNS), `N8N_ENCRYPTION_KEY`, `NOCODB_API_TOKEN` (très haut privilège). Vérifier **existence/longueur**, pas la valeur.
+- **Jamais** afficher la valeur d'un secret en sortie de tool/message — surtout `CF_API_TOKEN` (scope DNS), `N8N_ENCRYPTION_KEY`, `N8N_API_KEY`, les mots de passe des rôles Postgres. Vérifier **existence/longueur**, pas la valeur.
 - `.env` est **gitignored** — vérifier `git status` avant tout commit.
 - **Secrets métier** (API des logiciels du client) → **n8n > Settings > Credentials** (chiffrés par `N8N_ENCRYPTION_KEY`). Le `.env` ne porte que les secrets **d'infra**.
-- En cas de casse NocoDB/n8n, **réparer par le chemin sanctionné** : l'**API REST v1** de n8n (via le Caddy local, patch scripté avec sauvegarde + assertions) et le **CLI `nocodb.sh`** (rotation PAT), pas `docker exec psql` / `curl` brut / `cat .env` ad-hoc.
+- En cas de casse n8n, **réparer par le chemin sanctionné** : l'**API REST v1** de n8n (`bin/spark n8n …`, patch scripté avec sauvegarde + assertions), pas `docker exec psql` / `curl` brut / `cat .env` ad hoc.
 
 ---
 
@@ -83,11 +79,6 @@ docker-compose -p <prefix> restart caddy
 
 Un script/CLI sur le Mac hôte qui vise un vhost public prendra un **302**. Préférer le **bypass Caddy local** :
 
-```bash
-# NocoDB via nocodb.sh (CLI de la skill `nocodb`)
-export NOCODB_URL="http://127.0.0.1:<SPARK_HOST_HTTP_PORT>"   # ex. 18080
-export NOCODB_HOST_HEADER="<prefix>-db.<domain>"               # Caddy route par Host header
-```
 
 Le trafic reste local (127.0.0.1), ne traverse jamais Cloudflare → insensible à CF Access, pas de token. (Service Token CF = uniquement off-host / audit du 302 public.) Détail : `docs/cf-access.md`.
 
@@ -101,7 +92,7 @@ Ce qui rend le piège coûteux, c'est la façon dont on « vérifie » :
 curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:18080/webhook/api/wms/pieces   # → 200 … et un corps vide
 ```
 
-Un script de test qui ne regarde que le **code HTTP** conclut que l'API répond. Vécu 2026-08-05 : un E2E a rendu **29 assertions rouges** sans jamais atteindre n8n — une assertion rouge dit « le code est cassé », alors qu'elle disait en fait « ta requête n'est jamais arrivée ». Une demi-heure perdue à chercher dans le mauvais service.
+Un script de test qui ne regarde que le **code HTTP** conclut que l'API répond. Vécu : un E2E a rendu **29 assertions rouges** sans jamais atteindre n8n — une assertion rouge dit « le code est cassé », alors qu'elle disait en fait « ta requête n'est jamais arrivée ». Une demi-heure perdue à chercher dans le mauvais service.
 
 ➡️ **Deux réflexes** :
 1. Vérifier un endpoint sur son **corps**, jamais sur son code HTTP seul.

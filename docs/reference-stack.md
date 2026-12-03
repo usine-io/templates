@@ -7,44 +7,42 @@
 | Service | Rôle | Port interne |
 |---|---|---|
 | n8n | Orchestration, workflows | 5678 |
-| NocoDB | Base visuelle, écrans métier | 8080 |
-| PostgreSQL 16 | Base relationnelle partagée (utilisateurs séparés : `n8n`, `nocodb`) | 5432 |
-| Caddy | Reverse proxy | 80 (lié à `127.0.0.1` uniquement) |
-| cloudflared | Tunnel Cloudflare (TLS, accès distant) | sur l'hôte, pas dans Docker |
+| PostgreSQL 16 | Bases `n8n` et métier `spark` (rôles `spark_owner` : schéma ; `app_rw` : lecture-écriture sans DDL ; `app_ro` : lecture) | 5432 |
+| Caddy | Reverse proxy, fichiers statiques | 80 (lié à `127.0.0.1` uniquement) |
+| cloudflared | Tunnel Cloudflare (profil `tunnel` du compose) | aucun port entrant |
 
-Caddy tourne avec `auto_https off` : Cloudflare gère le TLS. Caddy injecte `X-Forwarded-Proto https` pour que les
-applications se croient en HTTPS.
+Caddy tourne avec `auto_https off` : Cloudflare gère le TLS. Caddy injecte `X-Forwarded-Proto https` pour que n8n se
+croie en HTTPS.
 
-## Structure d'un repo de site
+Noms d'hôte : `SPARK_N8N_HOST` et `SPARK_APP_HOST` (défaut `<prefix>-n8n.<domain>` et `<prefix>-app.<domain>`).
+Les apps statiques sont servies à `/<app>/` sur l'hôte app (l'ancienne forme `/apps/<app>/` l'est encore).
+
+Il n'y a pas d'interface tableur pour les non-développeurs. Une piste future, optionnelle : Mathesar.
+
+## Structure d'un dossier projet
+
+Créé par `projet-site/init-projet.sh`. Il ne contient aucun secret.
 
 ```
-<entreprise>/
-├── infra/
-│   ├── .env                  secrets (gitignored)
-│   ├── .env.example          modèle sans secrets
-│   ├── docker-compose.yml
-│   ├── config/
-│   │   ├── Caddyfile
-│   │   └── postgres/init-db.sh
-│   ├── apps/                 apps métier statiques (servies par Caddy sur -app)
-│   └── scripts/
-│       ├── tunnel-up.sh      routes + CNAME Cloudflare
-│       ├── tunnel-down.sh    suppression des routes + CNAME
-│       └── validate-*.sh     scripts E2E (définition du « fini » de chaque PRD)
-├── discovery/
-│   ├── onboarding/           questionnaires entreprise
-│   ├── fiches/               fiches-logiciel legacy
-│   ├── briefs/               briefs de conception (objectif, décisions de l'owner, impact)
-│   └── prds/                 PRD des POC
-├── LESSONS-LEARNED.md        notes opérationnelles datées
-└── CLAUDE.md                 instance du harnais (renvoie au gabarit, n'ajoute que le propre au site)
+<site>/
+├── CLAUDE.md              instance du gabarit (valeurs du site)
+├── LESSONS-LEARNED.md     notes opérationnelles
+├── bin/spark              seul accès au serveur (n8n, sql, app, webhook, check, smoke)
+├── .spark/site.env        mode d'accès, cible, chemin d'infra/ (sans secret)
+├── workflows/             workflows n8n exportés
+├── sql/                   migrations (rôle spark_owner)
+├── apps/<nom>/            fronts statiques, publiés par `bin/spark app <nom>`
+├── discovery/             fiches des logiciels étudiés
+└── prd/                   un PRD par POC
 ```
 
-## Clés API (après le premier accès aux applications)
+Côté serveur, `infra/` contient `.env` (secrets, jamais copié), `compose.yml`, `config/` (Caddyfile, `sites.d/`,
+init Postgres), `apps/` (fronts publiés) et `scripts/` (dont `n8n-api.sh`).
 
-1. **n8n** : Settings → n8n API → Create API Key → `N8N_API_KEY` dans `infra/.env`.
-2. **NocoDB** : Team & Settings → Tokens → Add New Token → `NOCODB_API_TOKEN` dans `infra/.env` (PAT `nc_pat_…`).
-   Le CLI `nocodb.sh` le lit au moment de l'appel, sans redémarrage.
+## Clé API n8n (après le premier accès à n8n)
+
+Settings → n8n API → Create API Key → `N8N_API_KEY` dans le `.env` du serveur. `n8n-api.sh` la lit sans l'afficher.
+Les credentials Postgres `spark-app-rw` et `spark-app-ro` se créent par `bin/spark n8n credential-postgres <nom> app_rw|app_ro`.
 
 ## Sizing Colima
 
@@ -52,24 +50,13 @@ applications se croient en HTTPS.
 ou plus**. Sur un Mac de 8 Go, la VM et les sessions d'agents se disputent la RAM : surveiller le débit de swap
 (`vm_stat`, Swapins/Swapouts), pas seulement son volume. Diagnostic mémoire dans la VM : `docker run --rm alpine free -h`.
 
-## NocoDB CE : pas de vues par API
-
-Sur NocoDB CE, l'API v3 des vues renvoie `ERR_LICENSE_REQUIRED` : impossible de créer ou lister des vues Kanban,
-Calendar, Gallery ou Form par programme. Les créer dans l'interface, ou s'en tenir à la grille. Le reste de l'API meta
-(tables, champs) fonctionne.
-
-## n8n : credential NocoDB
-
-Dans un node HTTP Request vers NocoDB, utiliser le credential natif `nocoDbApiToken` (« API Token »), pas un Header
-Auth générique avec `xc-token` (refusé par certains endpoints).
-
 ## n8n : lire des fichiers du repo
 
 Le node « Read/Write Files from Disk » n'accepte par défaut que `/home/node/.n8n-files/`. Monter le dossier voulu
 dessous, en lecture seule :
 
 ```yaml
-# infra/docker-compose.yml, service n8n
+# infra/compose.yml, service n8n
 volumes:
   - n8n_data:/home/node/.n8n
   - ../discovery:/home/node/.n8n-files/discovery:ro
@@ -77,7 +64,7 @@ volumes:
 
 `N8N_RESTRICT_FILE_ACCESS_TO` existe mais n'est pas toujours respecté : préférer le montage.
 
-## Tunnel Cloudflare (pattern A)
+## Tunnel Cloudflare
 
-Le YAML cloudflared vit sur l'hôte (`~/.cloudflared/config-*.yml`), édité par `infra/scripts/tunnel-up.sh` entre les
-marqueurs `# >>> spark-begin` / `# <<< spark-end`. Ne pas éditer ces blocs à la main. Détail : `docs/cloudflared.md`.
+Le connecteur tourne dans le compose (profil `tunnel`). Sa configuration est générée depuis le `.env` par
+`scripts/tunnel-config.sh`, jamais à la main. Détail : `docs/cloudflared.md`.

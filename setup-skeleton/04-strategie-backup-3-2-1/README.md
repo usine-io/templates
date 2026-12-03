@@ -25,7 +25,7 @@ cp setup-skeleton/04-strategie-backup-3-2-1/scripts/* infra/scripts/backup/
 chmod +x infra/scripts/backup/*.sh
 ```
 
-Ils résolvent le projet via le champ `name:` de `infra/docker-compose.yml`, et retrouvent conteneurs/volumes via les **labels Docker Compose** (`com.docker.compose.project` / `.service` / `.volume`) — robuste quel que soit le nommage hyphen/underscore selon la version de compose. Le chemin relatif `../../` suppose le placement `infra/scripts/backup/`.
+Ils résolvent le projet via le champ `name:` de `infra/compose.yml`, et retrouvent conteneurs/volumes via les **labels Docker Compose** (`com.docker.compose.project` / `.service` / `.volume`) — robuste quel que soit le nommage hyphen/underscore selon la version de compose. Le chemin relatif `../../` suppose le placement `infra/scripts/backup/`.
 
 Config par variables d'env (toutes optionnelles) :
 
@@ -41,8 +41,8 @@ Config par variables d'env (toutes optionnelles) :
 ## Scripts livrés (`scripts/`)
 
 - `lib.sh` — helpers communs (résolution projet/conteneur/volumes par labels, logging, purge rétention).
-- `pg-dump.sh` ✅ — `pg_dumpall` (toutes bases + rôles) → `.sql.gz`. Couvre n8n **et** les métadonnées NocoDB (qui vivent dans Postgres). Auth locale `trust` dans le conteneur → aucun mot de passe manipulé. Rotation 7j.
-- `volumes-tar.sh` ✅ — tar.gz de chaque volume nommé. Exclut par défaut `postgres_data` (couvert logiquement par le dump ; un tar à chaud serait incohérent) et `caddy_logs` (régénérable). **`nocodb_data` est tarré** : NocoDB met ses métadonnées dans PG mais ses **pièces jointes** dans ce volume.
+- `pg-dump.sh` ✅ — `pg_dumpall` (toutes bases + rôles) → `.sql.gz`. Couvre n8n **et** la base métier `spark`. Auth locale `trust` dans le conteneur → aucun mot de passe manipulé. Rotation 7j.
+- `volumes-tar.sh` ✅ — tar.gz de chaque volume nommé. Exclut par défaut `postgres_data` (couvert logiquement par le dump ; un tar à chaud serait incohérent) et `caddy_logs` (régénérable). **`n8n_data` est tarré** : il porte la clé de chiffrement et les fichiers binaires de n8n.
 - `restore-drill.sh` ✅ — monte un Postgres jetable, restaure le dernier dump, compte tables + workflows, détruit le conteneur. **Non-destructif** (zéro write sur la prod).
 - `install-launchd.sh` ✅ (macOS) — écrit 3 LaunchAgents (`com.spark.<projet>.{pg-dump,volumes-tar,restore-drill}`). N'active rien sans `--load`. Sur Linux : transposer en cron/systemd timer.
 - `rclone-push.sh` ✅ — offsite **agnostique au provider** (n'importe quel backend rclone : B2, S3/MinIO, Google Drive, OneDrive, SFTP, WebDAV…). **`rclone copy`** (additif), PAS `sync` : sync mirroir-erait le pruning local et casserait la rétention offsite longue. Rétention gérée à part par `rclone delete --min-age` (+ `cleanup` best-effort pour backends versionnés type B2). Cible = `SPARK_OFFSITE_REMOTE` ; auth au choix via `rclone config` **ou** `RCLONE_CONFIG_*` dans `.env` (le script les charge). **Inerte** tant que `SPARK_OFFSITE_REMOTE` absent. `SPARK_OFFSITE_RETENTION_DAYS` (défaut 30). Supporte `--dry-run`.
@@ -79,7 +79,7 @@ Activer : `bash infra/scripts/backup/install-launchd.sh --load`. *(TODO: notifie
 
 ## Découvertes / décisions
 
-- `pg_dumpall` plutôt que `pg_dump` : on veut TOUS les rôles + les 3 bases (postgres, n8n, nocodb) en un fichier restaurable d'un coup.
+- `pg_dumpall` plutôt que `pg_dump` : on veut TOUS les rôles + les bases (postgres, n8n, spark) en un fichier restaurable d'un coup.
 - Résolution par **labels Compose**, pas par nom de conteneur : `${PREFIX}-postgres-1` vs `${PREFIX}_postgres_1` dépend de la version compose → fragile. Le label est stable.
 - La drill de restore est **le critère de validation** — un backup non-testé n'est pas un backup.
 - rclone gère ~70 backends de façon uniforme (B2, S3, Drive, SFTP…) → on reste **agnostique**, l'installateur choisit son provider (config interactive ou `RCLONE_CONFIG_*`).
