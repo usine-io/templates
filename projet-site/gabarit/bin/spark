@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# bin/spark — seul point d'acces du dossier projet au serveur Spark du site (cree par init-projet.sh).
+# Lit .spark/site.env (aucun secret : mode d'acces, cible, chemin de infra/). Les secrets restent sur le
+# serveur : ce script n'en lit, n'en copie ni n'en affiche aucun.
+#
+# Usage : bin/spark n8n <args...>        API n8n via infra/scripts/n8n-api.sh (ex. bin/spark n8n workflows)
+#         bin/spark sql [fichier.sql]     SQL sur la base metier `spark` en spark_owner (DDL, migrations) ;
+#                                         fichier ou stdin, ON_ERROR_STOP, une transaction
+#         bin/spark sql-ro "<requete>"    lecture seule (role app_ro), sortie alignee
+#         bin/spark app <nom>             publie apps/<nom>/ du projet vers infra/apps/<nom>/ (servi a /<nom>/)
+#         bin/spark webhook <chemin> [json] appelle /webhook/<chemin> en local (sans Access), corps JSON
+#                                         en argument ou sur stdin ; sans corps : GET
+#         bin/spark status                etat des conteneurs
+#         bin/spark check                 controle de l'outillage (n8n, credentials Postgres, SQL, apps)
+#         bin/spark smoke                 test de bout en bout : webhook -> n8n -> Postgres (spark-app-rw) ->
+#                                         relecture (app_ro), puis nettoyage (workflow et table supprimes)
+set -euo pipefail
+command -v jq >/dev/null 2>&1 || { echo "ERREUR: jq requis (brew install jq)" >&2; exit 2; }
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ -f "$ROOT/.spark/site.env" ] || { echo "ERREUR: $ROOT/.spark/site.env absent (init-projet.sh)" >&2; exit 2; }
+# shellcheck source=/dev/null
+. "$ROOT/.spark/site.env"
+: "${SPARK_ACCES:?}" "${SPARK_CIBLE:?}" "${SPARK_INFRA:?}"
+
+# remote <commande shell> : execute sur le serveur, dans le compte qui porte la stack, stdin transmis.
+remote() {
+  case "$SPARK_ACCES" in
+    lima) limactl shell "$SPARK_CIBLE" sudo -u "${SPARK_USER:-spark}" -H bash -c "$1" ;;
+    ssh)  ssh -o BatchMode=yes "$SPARK_CIBLE" "bash -c $(printf '%q' "$1")" ;;
+    local) bash -c "$1" ;;
+    *) echo "ERREUR: SPARK_ACCES inconnu : $SPARK_ACCES (lima, ssh, local)" >&2; exit 2 ;;
+  esac
+}
+q() { printf '%q ' "$@"; }
+compose() { printf 'cd %q && docker compose %s' "$SPARK_INFRA" "$*"; }
+
+cmd="${1:-}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+  n8n)
+    # post/put/patch <chemin> [<fichier local> | -] : le corps vient d'un fichier de ce poste, ou de stdin
+    # avec « - » ; sans troisieme argument, aucun corps (ex. post workflows/<id>/activate).
+    case "${1:-}" in
+      post|put|patch)
+        [ $# -ge 2 ] || { echo "ERREUR: $1 attend un chemin" >&2; exit 2; }
+        if [ "${3:-}" = "-" ]; then remote "$(q "$SPARK_INFRA/scripts/n8n-api.sh" "$1" "$2")"
+        elif [ -n "${3:-}" ]; then
+          [ -f "$3" ] || { echo "ERREUR: fichier introuvable : $3" >&2; exit 2; }
+          remote "$(q "$SPARK_INFRA/scripts/n8n-api.sh" "$1" "$2")" <"$3"
+        else remote "$(q "$SPARK_INFRA/scripts/n8n-api.sh" "$1" "$2")" </dev/null; fi ;;
+      *) remote "$(q "$SPARK_INFRA/scripts/n8n-api.sh" "$@")" </dev/null ;;
+    esac ;;
+  sql)
+    if [ $# -ge 1 ]; then [ -f "$1" ] || { echo "ERREUR: fichier introuvable : $1" >&2; exit 2; }; exec <"$1"; fi
+    remote "$(compose exec -T postgres psql -X -q -v ON_ERROR_STOP=1 --single-transaction -U spark_owner -d spark)" ;;
+  sql-ro)
+    [ $# -eq 1 ] || { echo "ERREUR: sql-ro attend une requete" >&2; exit 2; }
+    remote "$(compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U app_ro -d spark -c "$(q "$1")")" </dev/null ;;
+  app)
+    [ $# -eq 1 ] || { echo "ERREUR: app attend un nom" >&2; exit 2; }
+    case "$1" in *[!a-z0-9-]*|'') echo "ERREUR: nom d'app en a-z0-9- seulement" >&2; exit 2 ;; esac
+    case "$1" in webhook*|form*|mcp*|rest|healthz|apps) echo "ERREUR: nom reserve a n8n : $1" >&2; exit 2 ;; esac
+    [ -d "$ROOT/apps/$1" ] || { echo "ERREUR: $ROOT/apps/$1 absent" >&2; exit 2; }
+    tar -C "$ROOT/apps/$1" -cf - . | remote "$(printf 'set -e; d=%q; rm -rf "$d.tmp"; mkdir -p "$d.tmp"; tar -C "$d.tmp" -xf -; rm -rf "$d"; mv "$d.tmp" "$d"; echo "publiee : /%s/"' "$SPARK_INFRA/apps/$1" "$1")" ;;
+  webhook)
+    [ $# -ge 1 ] || { echo "ERREUR: webhook attend un chemin" >&2; exit 2; }
+    path="${1#/}"; url="http://127.0.0.1:${SPARK_PORT:-18080}/webhook/$path"
+    if [ $# -ge 2 ]; then
+      printf '%s' "$2" | remote "$(q curl -s -m 60 -X POST -H "Host: $SPARK_APP_HOST" -H 'Content-Type: application/json' --data-binary @- "$url")"
+    else
+      remote "$(q curl -s -m 60 -H "Host: $SPARK_APP_HOST" "$url")" </dev/null
+    fi
+    echo ;;
+  status) remote "$(compose ps --format "'{{.Name}} {{.Status}}'")" </dev/null ;;
+  check)
+    fails=0
+    ok() { printf '  OK    %s\n' "$*"; }
+    ko() { printf '  FAIL  %s\n' "$*"; fails=$((fails + 1)); }
+    if out="$("$0" n8n workflows 2>&1)"; then ok "API n8n ($(printf '%s' "$out" | grep -c . || true) workflow(s))"; else ko "API n8n : ${out:0:120}"; fi
+    creds="$(remote "$(compose exec -T postgres psql -X -At -U postgres -d n8n -c "$(q "SELECT string_agg(name, ' ' ORDER BY name) FROM credentials_entity WHERE type = 'postgres'")")" </dev/null 2>/dev/null || true)"
+    case " $creds " in *" spark-app-rw "*) ok "credential Postgres spark-app-rw" ;; *) ko "credential spark-app-rw absente (bin/spark n8n credential-postgres spark-app-rw app_rw)" ;; esac
+    case " $creds " in *" spark-app-ro "*) ok "credential Postgres spark-app-ro" ;; *) ko "credential spark-app-ro absente (bin/spark n8n credential-postgres spark-app-ro app_ro)" ;; esac
+    if printf 'SELECT 1;\n' | "$0" sql >/dev/null 2>&1 && [ "$("$0" sql-ro 'SELECT 1' 2>/dev/null | grep -c '^ *1$' || true)" = 1 ]; then ok "SQL spark_owner et app_ro"; else ko "SQL sur la base spark"; fi
+    if remote "$(printf 'test -d %q' "$SPARK_INFRA/apps")" </dev/null; then ok "infra/apps present"; else ko "infra/apps absent"; fi
+    [ "$fails" -eq 0 ] && echo "outillage OK" || { echo "outillage : $fails echec(s)"; exit 1; } ;;
+  smoke)
+    cred="$(remote "$(compose exec -T postgres psql -X -At -U postgres -d n8n -c "$(q "SELECT id FROM credentials_entity WHERE name = 'spark-app-rw' AND type = 'postgres'")")" </dev/null 2>/dev/null | tr -d '[:space:]')"
+    [ -n "$cred" ] || { echo "FAIL credential spark-app-rw absente (bin/spark n8n credential-postgres spark-app-rw app_rw)"; exit 1; }
+    tag="smoke-$(date +%s)"
+    printf 'CREATE TABLE IF NOT EXISTS spark_smoke (id serial PRIMARY KEY, msg text NOT NULL, cree timestamptz DEFAULT now());\n' | "$0" sql
+    wf="$(cat <<JSON
+{"name":"$tag","settings":{"executionOrder":"v1"},
+ "nodes":[
+  {"id":"w","name":"Webhook","type":"n8n-nodes-base.webhook","typeVersion":2,"position":[0,0],"webhookId":"$tag","parameters":{"httpMethod":"POST","path":"$tag","responseMode":"lastNode"}},
+  {"id":"p","name":"Insert","type":"n8n-nodes-base.postgres","typeVersion":2.5,"position":[220,0],"credentials":{"postgres":{"id":"$cred","name":"spark-app-rw"}},
+   "parameters":{"operation":"executeQuery","query":"INSERT INTO spark_smoke (msg) VALUES (\$1) RETURNING id, msg","options":{"queryReplacement":"={{ \$json.body.msg }}"}}}],
+ "connections":{"Webhook":{"main":[[{"node":"Insert","type":"main","index":0}]]}}}
+JSON
+)"
+    id="$(printf '%s' "$wf" | "$0" n8n post workflows - | jq -r '.id // empty')"
+    [ -n "$id" ] || { echo "FAIL creation du workflow de test"; exit 1; }
+    cleanup() { "$0" n8n post "workflows/$id/deactivate" >/dev/null 2>&1 || true; "$0" n8n delete "workflows/$id" >/dev/null 2>&1 || true
+                printf 'DROP TABLE IF EXISTS spark_smoke;\n' | "$0" sql >/dev/null 2>&1 || true; }
+    trap cleanup EXIT
+    "$0" n8n post "workflows/$id/activate" >/dev/null
+    sleep 2
+    resp="$("$0" webhook "$tag" "{\"msg\":\"$tag\"}")"
+    seen="$("$0" sql-ro "SELECT count(*) FROM spark_smoke WHERE msg = '$tag'" | sed -n 's/^ *\([0-9][0-9]*\)$/\1/p' | head -1)"
+    case "$resp:$seen" in
+      *"$tag"*:1) echo "OK    smoke : webhook -> n8n -> Postgres (spark-app-rw) -> relecture (app_ro)" ;;
+      *) echo "FAIL  smoke : reponse « ${resp:0:120} », lignes relues : ${seen:-0}"; exit 1 ;;
+    esac ;;
+  ''|-h|--help) sed -n '2,/^[^#]/{/^#/p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' ;;
+  *) echo "ERREUR: commande inconnue : $cmd (bin/spark --help)" >&2; exit 2 ;;
+esac
