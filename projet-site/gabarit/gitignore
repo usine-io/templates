@@ -1,0 +1,5 @@
+.env
+.env.*
+*.key
+*.age
+.DS_Store

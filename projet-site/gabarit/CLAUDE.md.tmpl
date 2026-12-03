@@ -1,0 +1,50 @@
+# CLAUDE.md — site {{NOM}}
+
+> Instance du gabarit Spark. Les règles communes (méthode, analyse d'impact, règles non négociables) sont dans
+> le gabarit canonique : `{{TEMPLATES}}/CLAUDE.md`, à lire en début de session. Ce fichier n'ajoute que ce qui
+> est propre au site. Une leçon qui vaut pour tous les sites remonte dans le gabarit par PR.
+
+## Le site
+
+| | |
+|---|---|
+| Éditeur n8n | `https://{{N8N_HOST}}` (Cloudflare Access) |
+| Apps et webhooks | `https://{{APP_HOST}}/<app>/` et `https://{{APP_HOST}}/webhook/...` (même origine : une app appelle ses webhooks en **relatif**) |
+| Serveur | accès `{{ACCES}}` → `{{CIBLE}}`, stack dans `{{INFRA}}` |
+| Base métier | Postgres, base `spark` : `spark_owner` (schéma, migrations), `app_rw` (lecture-écriture, sans DDL), `app_ro` (lecture) |
+| Credentials n8n | `spark-app-rw` et `spark-app-ro` (Postgres, hôte `postgres`, base `spark`) |
+| Sauvegardes | sur le serveur toutes les 6 h, test de restauration chaque nuit ; ne jamais les désactiver |
+
+## Outillage : tout passe par `bin/spark`
+
+Le dossier projet ne contient **aucun secret** et n'accède au serveur que par `bin/spark` :
+
+| Besoin | Commande |
+|---|---|
+| Lister, lire, créer, publier un workflow | `bin/spark n8n workflows` · `bin/spark n8n get workflows/<id>` · `bin/spark n8n post workflows workflows/<fichier>.json` · `bin/spark n8n post workflows/<id>/activate` (jq requis sur le poste) |
+| Dernières exécutions | `bin/spark n8n get 'executions?limit=10'` |
+| Migration de schéma (spark_owner) | `bin/spark sql sql/NNN-description.sql` |
+| Lire des données (app_ro) | `bin/spark sql-ro "SELECT ..."` |
+| Publier une app | `bin/spark app <nom>` (copie `apps/<nom>/` → servie à `/<nom>/`) |
+| Appeler un webhook en local (sans Access) | `bin/spark webhook <chemin> '{"cle":"valeur"}'` |
+| État de la stack, contrôle de l'outillage, test de bout en bout | `bin/spark status` · `bin/spark check` · `bin/spark smoke` |
+
+## Conventions du dossier
+
+- `workflows/` : export JSON de chaque workflow (source versionnée). Patcher = GET → modifier avec des assertions
+  sur l'état de départ → PUT ; un changement de graphe exige `deactivate` puis `activate`.
+- `sql/` : migrations numérotées `NNN-description.sql`, rejouables sans effet (`CREATE TABLE IF NOT EXISTS`…),
+  jamais modifiées une fois appliquées : on en ajoute une.
+- `apps/<nom>/` : pages statiques ; noms réservés à n8n : `webhook*`, `form*`, `mcp*`, `rest`, `healthz`.
+- `discovery/`, `prd/` : fiches et PRD (gabarits dans `{{TEMPLATES}}`).
+- `LESSONS-LEARNED.md` : un bloc daté par leçon.
+
+## Règles du site
+
+- Les workflows lisent et écrivent la base avec `spark-app-rw` / `spark-app-ro`, jamais avec `postgres`.
+- Ne jamais lire ni afficher le `.env` du serveur ; une clé ou un mot de passe ne passe jamais par ce dossier.
+- Déploiement d'un workflow ou d'une app utilisés en production : confirmation explicite de l'owner avant.
+
+## Pièges propres au site
+
+(aucun pour l'instant)
