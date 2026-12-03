@@ -15,7 +15,7 @@ Les workflows n8n vivent dans la DB Postgres (table `workflow_entity`) — donc 
 
 ## Prérequis
 
-- step 02 ✅ (l'API n8n marche)
+- `bin/spark check` vert (l'API n8n marche)
 
 ## Plan d'action (à dérouler quand on attaquera)
 
@@ -52,7 +52,7 @@ Trois patterns possibles :
 ## Découvertes anticipées
 
 - Exports n8n ne contiennent **pas** les credentials (les IDs sont référencés mais les secrets restent côté n8n vault). Donc safe pour git.
-- Les IDs des nodes/credentials peuvent varier entre instances — d'où le système de placeholders du step 02 (`__NOCODB_CRED_ID__` etc.). À étendre comme convention.
+- Les IDs des nodes/credentials peuvent varier entre instances — d'où l'intérêt de référencer les credentials par **nom** (`spark-app-rw`, `spark-app-ro`) et de remplacer les IDs par des placeholders à l'import. À étendre comme convention.
 - Si on synchronise un même workflow entre 2 sites Spark, les références à des tables/credentials seront différentes. C'est le problème de la **promotion cross-site** — différer pour l'instant.
 
 ## Sources

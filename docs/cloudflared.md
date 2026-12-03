@@ -1,165 +1,102 @@
-# Setup Cloudflare Tunnel — exemple projet ACME
+# Cloudflare Tunnel — exemple projet ACME
 
-> Document générique transmissible. Substituer `ACME`/`acme` par le slug court du projet client
-> et `<domain>` par la zone Cloudflare réelle.
-> Aucune valeur de secret n'apparaît ici.
-> Pour **authentifier** les hostnames exposés par ce tunnel (mur de login devant les UI/apps), voir [`cf-access.md`](cf-access.md).
+> Document générique. Substituer `acme` par le slug du site et `<domain>` par la zone Cloudflare réelle.
+> Aucun secret ici. Pour **authentifier** les hôtes exposés par le tunnel, voir [`cf-access.md`](cf-access.md).
 
 ---
 
-## 1. Le modèle retenu : "tunnel local-managed" (pattern A)
+## 1. Le modèle
 
-Trois façons de faire tourner un tunnel Cloudflare existent. Choix : **la plus simple.**
+Le tunnel est **local-managed** : la configuration (ingress) est un fichier YAML sur le serveur, généré depuis le `.env`. Pas de dashboard à cliquer, tout se versionne.
 
-| Pattern | Où vit la config ingress | Où tourne cloudflared | Commentaire |
-|---|---|---|---|
-| **A — local-managed** ✅ | YAML sur le Mac hôte (`~/.cloudflared/config-*.yml`) | Process Mac (lancé via `cloudflared tunnel run …`) | Lisible, scriptable, pas de dashboard. **Choix retenu.** |
-| B — remote-managed | Dashboard Cloudflare Zero Trust | Mac ou container | Clic-clic, mais pas de versioning |
-| C — sidecar in-compose | YAML monté dans le container | Service Docker dédié | Couple le tunnel au cycle de vie de la stack. Trop rigide pour un Mac qui sert plusieurs projets |
+Le connecteur `cloudflared` tourne **dans le compose** (service `cloudflared`, profil `tunnel`), sur le réseau interne de la stack. Il vise `http://caddy:80`. Image figée par tag et digest. Il redémarre avec le reste de la stack.
 
-**Conséquence du choix A** : un seul process `cloudflared` sur le Mac, son YAML est édité par script, plusieurs projets clients peuvent coexister dans le même fichier.
-
----
-
-## 2. Schéma du flux
+Une variante existe : cloudflared sur l'hôte (binaire + service système), avec `tunnel-config.sh --host`. Jamais les deux à la fois : un seul connecteur par tunnel.
 
 ```
-Browser
+Navigateur
    │  https://acme-app.<domain>/...
    ▼
-Cloudflare edge  ← CNAME résout vers <tunnel-id>.cfargotunnel.com
-   │
-   │   tunnel encapsulé (sortant, depuis le Mac)
+Cloudflare  ← CNAME vers <tunnel-id>.cfargotunnel.com
+   │  tunnel chiffré (sortant)
    ▼
-cloudflared (sur le Mac hôte, port aléatoire sortant)
-   │
-   │   selon l'ingress YAML : tout acme-* → http://localhost:18080
+cloudflared (conteneur)
+   │  ingress : chaque hôte → http://caddy:80
    ▼
-Caddy (container Docker, exposé en host port 18080)
-   │
-   │   reverse-proxy interne (Caddyfile)
-   ▼
-Service cible (n8n, NocoDB, front statique, Uptime Kuma)
+Caddy → n8n ou fichiers statiques
 ```
 
-Points clés :
-- **Le tunnel ne voit qu'un seul port hôte** : `18080`. Toute la démultiplexation par sous-domaine est faite par Caddy.
-- **Pas d'IP publique sur le Mac** : seul cloudflared parle vers l'extérieur (sortant, ports 7844/443).
-- **Le DNS est géré par script** : les CNAMEs sont créés/supprimés via l'API Cloudflare.
+Rien n'est ouvert en entrée sur le serveur. Seul cloudflared parle vers l'extérieur (sortant, 443 et 7844).
 
 ---
 
-## 3. Les sous-domaines exposés
+## 2. Hôtes exposés
 
-Pour le préfixe `acme` :
-- `acme-app.<domain>` — front (Caddy file_server + apps statiques)
-- `acme-n8n.<domain>` — n8n
-- `acme-db.<domain>` — NocoDB
-- `acme-status.<domain>` — Uptime Kuma
+Deux hôtes par défaut, tous deux vers le même tunnel :
+- `SPARK_APP_HOST` (défaut `acme-app.<domain>`) : apps statiques et webhooks
+- `SPARK_N8N_HOST` (défaut `acme-n8n.<domain>`) : éditeur n8n
 
-Tous pointent vers le **même CNAME tunnel**, c'est Caddy qui aiguille.
+Un hôte supplémentaire (vhost dans `sites.d/`) s'ajoute par `SPARK_TUNNEL_EXTRA_HOSTS` dans le `.env`.
 
 ---
 
-## 4. Les variables nécessaires (côté `.env`, valeurs non transmises)
+## 3. Variables du `.env`
 
 | Variable | Rôle |
 |---|---|
-| `ACME_DOMAIN` | Domaine parent (ex. `<domain>`) |
-| `ACME_PREFIX` | Préfixe des sous-domaines (ici `acme`) |
-| `ACME_TUNNEL_ID` | UUID du tunnel Cloudflare (créé une fois via `cloudflared tunnel create`) |
-| `ACME_TUNNEL_CONFIG` | Chemin du YAML cloudflared sur l'hôte (ex. `~/.cloudflared/config-<zone>.yml`) |
-| `ACME_HOST_HTTP_PORT` | Port hôte vers Caddy (défaut `18080`) |
-| `CF_API_TOKEN` | Token Cloudflare avec scope `Zone:DNS:Edit` sur la zone |
-| `CF_ZONE_ID` | ID de la zone parente |
+| `SPARK_PREFIX`, `SPARK_DOMAIN` | Forment les noms d'hôte par défaut |
+| `SPARK_N8N_HOST`, `SPARK_APP_HOST` | Noms d'hôte explicites (facultatifs) |
+| `SPARK_TUNNEL_ID` | UUID du tunnel (créé une fois) |
+| `SPARK_TUNNEL_DIR` | Dossier du certificat et du `<UUID>.json`, monté en lecture seule dans le conteneur |
+| `SPARK_TUNNEL_EXTRA_HOSTS` | Hôtes supplémentaires pour l'ingress |
+| `COMPOSE_PROFILES` | `tunnel` pour démarrer le connecteur |
 
-Le **`credentials.json`** du tunnel (généré par `cloudflared tunnel create`) vit dans `~/.cloudflared/<tunnel-id>.json` et n'est pas dans le `.env`.
-
----
-
-## 5. Le mécanisme d'édition idempotente du YAML
-
-Le YAML cloudflared est partagé entre plusieurs projets. Chaque projet ajoute/retire **son propre bloc** délimité par des marqueurs :
-
-```yaml
-ingress:
-  # >>> acme-begin (auto: scripts/tunnel-up.sh — ne pas editer)
-  - hostname: acme-app.<domain>
-    service: http://localhost:18080
-  - hostname: acme-n8n.<domain>
-    service: http://localhost:18080
-  - hostname: acme-db.<domain>
-    service: http://localhost:18080
-  - hostname: acme-status.<domain>
-    service: http://localhost:18080
-  # <<< acme-end
-  - service: http_status:404      # catch-all obligatoire en fin
-```
-
-Le bloc est inséré **juste avant le catch-all 404**. Avantages :
-- Plusieurs projets cohabitent sans interférence (marqueurs nommés par préfixe).
-- Toujours réversible (`tunnel-down.sh` supprime exactement la zone marquée).
-- Backup `.bak.<timestamp>` à chaque édition.
+Le `<UUID>.json` (identifiants du tunnel) est un secret : il reste sur le serveur, jamais dans Git.
 
 ---
 
-## 6. Les deux scripts
-
-`infra/scripts/tunnel-up.sh` — fait **3 choses** :
-1. Insère le bloc d'ingress dans le YAML (skip si déjà présent → idempotent).
-2. Crée les CNAMEs via API Cloudflare (skip si déjà présents).
-3. Envoie `SIGHUP` au process cloudflared pour qu'il recharge la config sans downtime.
-
-`infra/scripts/tunnel-down.sh` — fait l'inverse :
-1. Retire le bloc (entre marqueurs).
-2. Supprime les CNAMEs.
-3. SIGHUP.
-
-Les deux sont **idempotents** : on peut les rejouer sans casser quoi que ce soit.
-
----
-
-## 7. Pré-requis machine (one-time, hors scripts)
-
-À faire **une fois par Mac hôte** :
+## 4. Mise en place (une fois par site)
 
 ```bash
-brew install cloudflared jq
-cloudflared tunnel login                       # ouvre un navigateur, lie le compte CF
-cloudflared tunnel create acme                 # génère l'UUID + credentials.json
+cloudflared login                                  # lie le compte Cloudflare
+cloudflared tunnel create spark-acme               # donne l'UUID, écrit <UUID>.json
+# renseigner SPARK_TUNNEL_ID et SPARK_TUNNEL_DIR dans le .env
+~/infra/scripts/tunnel-config.sh                   # écrit config.yml depuis le .env
+cd ~/infra && docker compose --profile tunnel run --rm --no-deps cloudflared \
+  tunnel --config /etc/cloudflared/config.yml ingress validate     # attendu : OK
+# puis COMPOSE_PROFILES=tunnel dans le .env, et docker compose up -d
+cloudflared tunnel route dns spark-acme acme-n8n.<domain>
+cloudflared tunnel route dns spark-acme acme-app.<domain>
 ```
 
-Le process cloudflared lui-même est lancé en arrière-plan (ex. via `launchd` ou simplement `cloudflared tunnel --config ~/.cloudflared/config-<zone>.yml run &`). Les scripts `tunnel-up/down` **ne le démarrent pas** — ils le supposent actif et lui envoient SIGHUP.
+Le profil est activé **après** la génération du `config.yml` : sinon le conteneur redémarre en boucle faute de fichier. `tunnel-config.sh --check` dit si le fichier est à jour par rapport au `.env`.
 
----
-
-## 8. Cycle de vie typique
+Vérification :
 
 ```bash
-# Mise en service (après docker-compose up)
-bash infra/scripts/tunnel-up.sh
-# → ~10s plus tard, les 4 URLs répondent
-
-# Mise hors service (déprovisionnement client)
-bash infra/scripts/tunnel-down.sh
-
-# Diagnostic
-pgrep -f cloudflared                           # process actif ?
-curl -sI https://acme-app.<domain>/            # 200 attendu
+docker compose ps cloudflared        # Up, pas Restarting
+curl -sI https://acme-app.<domain>/  # réponse de Caddy ou de Cloudflare Access
 ```
 
 ---
 
-## 9. Pourquoi c'est sûr
+## 5. Un seul connecteur
 
-- **Aucun port ouvert sur le Mac** : tunnel sortant uniquement.
-- **TLS terminé chez Cloudflare** (auto-renouvelé), pas de gestion certif côté Mac.
-- **API token scopé** (`Zone:DNS:Edit` sur la seule zone parente, pas Account-wide).
-- **Le `credentials.json` du tunnel** ne sort jamais du Mac.
-- **Le `.env` est gitignored**, jamais commité.
+Le paquet du système peut avoir installé son propre service `cloudflared`. Deux connecteurs sur deux configurations se disputent le tunnel. Vérifier qu'aucun service hôte ne tourne si le conteneur est utilisé, et inversement.
+
+Pour retirer le conteneur : `docker compose --profile tunnel stop cloudflared && docker compose --profile tunnel rm -f cloudflared`, puis vider `COMPOSE_PROFILES`. Vider seulement le profil ne le retire pas.
 
 ---
 
-## 10. Pour un nouveau projet client sur la même machine
+## 6. Pourquoi c'est sûr
 
-Tout ce qu'il faut : un nouveau préfixe (`projet01`, `projet02`…), copier les scripts, changer les noms de variables (`ACME_*` → `<PREFIX>_*`) et les marqueurs (`# >>> <prefix>-begin`). Le même tunnel Cloudflare peut servir plusieurs projets, ou chaque projet peut avoir le sien — au choix.
+- Aucun port ouvert en entrée, Caddy lié à `127.0.0.1`.
+- TLS terminé par Cloudflare, renouvelé sans intervention.
+- Aucun secret dans le fichier d'ingress.
+- `.env` et `<UUID>.json` jamais commités.
+
+---
+
+## 7. Nouveau site sur la même machine
+
+Un nouveau préfixe, son propre tunnel et son propre `.env`. Les sites ne partagent ni fichier de configuration ni connecteur.

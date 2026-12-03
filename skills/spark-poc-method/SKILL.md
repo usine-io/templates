@@ -1,6 +1,6 @@
 ---
 name: spark-poc-method
-description: Méthode de cadrage et de livraison d'un POC Spark (discovery → fiche-logiciel → PRD → implémentation → script E2E). Use when scoping a new POC, writing a fiche-logiciel or PRD, deciding an integration approach (file-first vs API), choosing Form NocoDB vs pseudo-API n8n, modeling an internal entity against an external reference, or deciding what is the source of truth. Couvre prepare-then-connect, référentiel-cible vs entité 1er ordre, MD frontmatter SoT, E2E = definition-of-done.
+description: Méthode de cadrage et de livraison d'un POC Spark (discovery → fiche-logiciel → PRD → implémentation → script E2E). Use when scoping a new POC, writing a fiche-logiciel or PRD, deciding an integration approach (file-first vs API), choosing between a static app + webhook and a direct table write, modeling an internal entity against an external reference, or deciding what is the source of truth. Couvre prepare-then-connect, référentiel-cible vs entité 1er ordre, MD frontmatter SoT, E2E = definition-of-done.
 metadata:
   spark:
     layer: method
@@ -11,7 +11,7 @@ metadata:
 # Méthode POC Spark — cadrer & livrer
 
 > Comment ouvrir et livrer un POC qui tient, sans scope creep ni dette. Discipline validée sur mini-CRM (PRD-001), WMS v1/v2 (6 PRDs en chaîne), GRADING, tracker PRD.
-> Les skills `spark-nocodb-v3-patterns` / `spark-n8n-pseudo-api` / `spark-frontend-patterns` / `spark-stack-ops` couvrent le **comment construire** ; celle-ci couvre le **quoi construire et dans quel ordre**.
+> Les skills `spark-postgres-patterns` / `spark-n8n-pseudo-api` / `spark-frontend-patterns` / `spark-stack-ops` couvrent le **comment construire** ; celle-ci couvre le **quoi construire et dans quel ordre**.
 
 ---
 
@@ -20,18 +20,18 @@ metadata:
 1. **Discovery** : lire le rapport d'onboarding (`discovery/onboarding/`). Comprendre le process métier réel, pas le process rêvé.
 2. **Fiche-logiciel** : pour chaque legacy à brancher, une fiche `discovery/fiches/<soft>.md` (gabarit `ingest-legacy-docs.md`). On documente ce que le système expose **avant** de coder un connecteur.
 3. **PRD** : `discovery/prds/prd-NNN-<slug>.md` (gabarit `prd-template.md`). Périmètre **explicite** (+ une section « hors périmètre » qui tient), étapes numérotées, **décisions D1-Dn tranchées à l'avance**.
-4. **Implémentation** : workflows n8n + schéma NocoDB + écrans, par étapes du PRD.
+4. **Implémentation** : migrations SQL + workflows n8n + écrans, par étapes du PRD.
 5. **Script E2E** : `validate-<poc>.sh` = **definition-of-done exécutable** (voir plus bas).
 
 > Pourquoi ça marche (vécu PRD-001) : le PRD évite le scope creep (« hors périmètre » respecté), les étapes numérotées donnent un cadre, les décisions pré-tranchées évitent les allers-retours.
 
 ---
 
-## 🚨 Source de vérité : jamais NocoDB pour le business
+## 🚨 Source de vérité : jamais la base `spark` pour le business
 
-**La source de vérité business est toujours le système métier du client** (logiciel de diagnostic, Pennylane, Google Sheets, ERP, WMS…). NocoDB n'est **jamais** la source de vérité business :
-- donnée qui **existe déjà** dans un legacy → NocoDB en est le **cache/staging** ;
-- donnée qui **n'existait nulle part** (ex. WMS d'un atelier papier) → NocoDB devient la **source pour cette donnée précise**.
+**La source de vérité business est toujours le système métier du client** (logiciel de diagnostic, Pennylane, Google Sheets, ERP, WMS…). La base `spark` n'est **jamais** la source de vérité business :
+- donnée qui **existe déjà** dans un legacy → la base `spark` en est le **cache/staging** (garder la référence externe) ;
+- donnée qui **n'existait nulle part** (ex. WMS d'un atelier papier) → la base `spark` devient la **source pour cette donnée précise**.
 
 n8n est un **pont contrôlé** qui ouvre des portes **choisies** vers les sources métier.
 
@@ -57,22 +57,21 @@ Exemple : `sku_ref` (N, entité 1er ordre, le SKU interne du site) → `fiche_re
 
 ---
 
-## Décision : Form NocoDB natif vs pseudo-API n8n (PRD-001)
+## Décision : écran dédié ou pas d'écran
 
-| Critère | Form NocoDB natif | Pseudo-API n8n |
-|---------|-------------------|----------------|
-| Setup | 2 min (clic UI) | 1-3 h (workflow + debug) |
-| Logique métier | impossible (mono-table, pas de side-effect) | oui (multi-table, dérivation, enrichissement) |
-| UX | figée (thème NocoDB) | libre (HTML/JS) |
-| Maintenance | zéro | workflow à versionner, sensible aux upgrades n8n |
+Il n'y a plus d'interface tableur dans le kit (NocoDB retiré). Pour qu'un humain saisisse ou corrige des données :
 
-**Règle** : **Form NocoDB natif par défaut**. Passer à la pseudo-API n8n **seulement** si l'opération touche **>1 table** ou a un **side-effect métier**. (Architecture 3 couches Caddy → n8n → NocoDB validée ; n8n n'apporte de la valeur que là où il y a de la logique.)
+| Besoin | Réponse |
+|---|---|
+| Données de référence qui changent rarement (listes, paramètres) | migration SQL de seed (`INSERT … ON CONFLICT`), versionnée |
+| Saisie ou correction par un utilisateur métier | une petite app statique (`apps/<nom>/`) + un webhook n8n par action, avec validation |
+| Consultation | une app qui lit une vue SQL, ou un export (CSV, e-mail) produit par n8n |
 
----
+**Règle** : pas d'écran tant qu'une migration ou un export suffit ; un écran dès qu'un non-développeur doit agir. Une interface tableur générique (Mathesar) reste une option future du kit, jamais un prérequis d'un POC.
 
 ## MD frontmatter = source de vérité des docs de cycle de vie
 
-Pour les **PRDs / incidents / ADRs** Spark : le **frontmatter du fichier MD porte tout** (statut, owner, version…). NocoDB n'en est qu'un **miroir lecture-seule** (sync n8n). Toute mutation = **édition du MD + commit**, pas une écriture NocoDB.
+Pour les **PRDs / incidents / ADRs** Spark : le **frontmatter du fichier MD porte tout** (statut, owner, version…). une table de la base `spark` n'en est qu'un **miroir lecture-seule** (sync n8n). Toute mutation = **édition du MD + commit**, pas une écriture en base.
 
 > Ne pas confondre avec la donnée *business* (où le legacy est la SoT). Ici on parle des artefacts de **gouvernance projet**, versionnés dans le repo.
 
@@ -90,10 +89,10 @@ Pour les **PRDs / incidents / ADRs** Spark : le **frontmatter du fichier MD port
 ## Réflexes qui ont payé
 
 - **Charger les skills AVANT de construire**, pas après avoir planté (les bugs parallèle/wrapping/expression auraient été évités). 30 s qui économisent des heures.
-- **Rebuild > patcher** un état NocoDB incohérent : full wipe + **seed idempotent** est plus rapide et propre. ➡️ garder les scripts de création **reproductibles et idempotents**.
-- **Import de données** : valider le **mapping colonnes→champs** sur un échantillon avant de boucler. Faire les lookups FK **par nom**, pas par ID (les IDs NocoDB sont instables entre rebuilds).
+- **Rebuild > patcher** un état de base incohérent : full wipe + **seed idempotent** est plus rapide et propre. ➡️ garder les scripts de création **reproductibles et idempotents**.
+- **Import de données** : valider le **mapping colonnes→champs** sur un échantillon avant de boucler. Résoudre les clés étrangères **par la référence métier**, pas par ID (les IDs internes changent entre rebuilds).
 - **Un upgrade n8n** se teste immédiatement (workflows), et **jamais** dans la même session qu'un changement de schéma.
-- **Décisions tactiques POC explicites** : assumer et tracer ce qu'on diffère (« atomicité v2 si retour user », « gestion UI NocoDB pour POC ») dans le PRD — pas de dette silencieuse.
+- **Décisions tactiques POC explicites** : assumer et tracer ce qu'on diffère (« atomicité v2 si retour user », « saisie par migration SQL pour le POC ») dans le PRD — pas de dette silencieuse.
 
 ---
 

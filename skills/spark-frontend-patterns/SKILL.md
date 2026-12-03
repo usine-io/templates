@@ -49,16 +49,13 @@ Hardcoder l'hôte n8n comme base d'API d'un front est un **anti-pattern** (Caddy
 
 ---
 
-## 🚨 Anti-pattern — pas d'`<iframe>` d'UI NocoDB (N24)
+## 🚨 Anti-pattern — pas d'`<iframe>` d'une autre interface
 
-Ne jamais embarquer l'UI NocoDB dans un front (`<iframe src="https://<prefix>-db…">`) :
-- **Aucune valeur ajoutée** : on ré-expose le chrome NocoDB brut au lieu d'un écran métier maîtrisé.
-- **Casse sous CF Access** : login CF dans l'iframe (cross-origin, pas de cookie) ou `X-Frame-Options`/CSP qui bloque l'embed.
-- **Cross-origin** : autre sous-domaine que le front → murs CORS/credentials.
+Ne jamais embarquer l'éditeur n8n ou un outil tiers dans un front (`<iframe src="https://…">`) :
+- **Aucune valeur ajoutée** : on ré-expose une interface brute au lieu d'un écran métier maîtrisé.
+- **Casse sous CF Access** : login CF dans l'iframe (cross-origin, pas de cookie) ou `X-Frame-Options`/CSP qui bloque l'embed (le kit pose `DENY` sur l'hôte n8n).
 
-➡️ Un front consomme NocoDB **uniquement** via les webhooks n8n (same-origin). Si une vue NocoDB suffit, **linker** NocoDB en clair plutôt qu'embarquer.
-
----
+➡️ Un front consomme les données **uniquement** via les webhooks n8n (même hôte, appels en relatif).
 
 ## P4 — composant partagé « skeleton + slot »
 
@@ -98,7 +95,7 @@ a.click(); URL.revokeObjectURL(a.href);
 
 ## P2 — résolution FK côté front (rappel)
 
-Liste avec FK à afficher → endpoint `/{ressource}-detail?id=X` (résout via `/links`, cf. `spark-nocodb-v3-patterns`), et le front fait `Promise.all` sur la liste. Tient jusqu'à ~50 records. Au-delà, optimiser côté workflow.
+Liste avec des libellés de tables liées → **un** endpoint qui lit une vue SQL avec les jointures (cf. `spark-postgres-patterns`), paginé. Jamais un appel par ligne affichée.
 
 ---
 
@@ -114,6 +111,6 @@ Liste avec FK à afficher → endpoint `/{ressource}-detail?id=X` (résout via `
 
 1. Aucune fonction top-level nommée comme une propriété `window` (F1) ?
 2. Tous les `fetch` en **relatif** (`/webhook/api/…`) ?
-3. Pas d'`<iframe>` NocoDB ?
+3. Pas d'`<iframe>` d'une autre interface (n8n, outil tiers) ?
 4. Si JS partagé modifié → `?v=N` bumpé partout (C6) ?
 5. Header `user_id` (localStorage) envoyé sur les écritures (P5) ?

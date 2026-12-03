@@ -14,7 +14,7 @@ Ces ressources vont vous permettre de vous offrir un guide à partager avec le L
   Stack installee ?
         │
         ▼
-  1. GETTING-STARTED.md   Premier boot d'un repo client : skills Claude, env, credentials n8n
+  1. GETTING-STARTED.md   Premier boot d'un dossier projet : skills, credentials n8n, check, smoke
         │
         ▼
   2. crash-test/          Verifier que tout marche + construire ton premier prototype
@@ -38,14 +38,14 @@ Ces ressources vont vous permettre de vous offrir un guide à partager avec le L
 
 | Ressource | Ce qu'on y trouve |
 |-----------|-------------------|
-| [**GETTING-STARTED.md**](GETTING-STARTED.md) | Premier boot d'un repo client : skills Claude (`/skill nocodb`, `/skill n8n-*`), .env, premier `docker-compose up`, credentials n8n, verifs |
-| [**crash-test/**](crash-test/) | Smoke test des 3 routes n8n-NocoDB, puis premier use case guide par `/plan` |
+| [**GETTING-STARTED.md**](GETTING-STARTED.md) | Premier boot d'un dossier projet : skills `spark-*`, `projet-site/init-projet.sh`, credentials n8n, `bin/spark check` et `bin/spark smoke` |
+| [**crash-test/**](crash-test/) | Premier prototype (mini-CRM sur Postgres) guide par `/plan`. Le test de plomberie, c'est `bin/spark smoke` |
 | [**BIENVENUE.md**](BIENVENUE.md) | Guide du builder : ou travailler, comment utiliser Claude Code, tips & tricks, pieges courants |
 | [**CLAUDE.md**](CLAUDE.md) | Briefing agent — le fichier que Claude Code lit automatiquement. A copier et adapter dans chaque repo entreprise |
 
 `GETTING-STARTED` est le **premier truc a faire** sur une nouvelle machine ou un nouveau repo client. Suivi du crash-test pour valider que la chaine bout-en-bout marche, puis le builder peut entrer dans le quotidien (BIENVENUE).
 
-BIENVENUE.md est ton guide de reference au quotidien : comment structurer un repo, quand utiliser un formulaire NocoDB vs un endpoint n8n, ou mettre les secrets, comment nommer les workflows.
+BIENVENUE.md est ton guide de reference au quotidien : comment structurer un repo, quand utiliser une page statique ou un workflow n8n, ou mettre les secrets, comment nommer les workflows.
 
 CLAUDE.md est le template du guide agent. Copie-le dans le repo de chaque entreprise et adapte-le (logiciels connectes, conventions locales, contacts).
 
@@ -87,10 +87,10 @@ Les instances de ces templates (fiches d'un logiciel precis, PRD d'un POC precis
 
 Briques d'integration reutilisables — chaque playbook est un pattern prouve qu'on assemble pour construire un POC :
 
-- `n8n-nocodb-bridge` — pseudo-API n8n devant NocoDB (operations multi-tables)
-- `legacy-api-pull` — polling API legacy → NocoDB
-- `legacy-csv-import` — import periodique CSV → NocoDB
-- `n8n-webhook-out` — NocoDB row change → API externe
+- `n8n-postgres-bridge` — pseudo-API n8n devant la base `spark` (operations multi-tables)
+- `legacy-api-pull` — polling API legacy → base `spark`
+- `legacy-csv-import` — import periodique CSV → base `spark`
+- `n8n-webhook-out` — changement de ligne → API externe
 
 Ces playbooks n'existent pas encore. Ils emergeront des premiers vrais POCs — le crash-test mini-CRM en est le prototype.
 
@@ -101,19 +101,18 @@ Ces playbooks n'existent pas encore. Ils emergeront des premiers vrais POCs — 
 Chaque entreprise deployee a son propre repo. Convention :
 
 ```
-<entreprise>/
+<entreprise>/                  cree par projet-site/init-projet.sh
 ├── CLAUDE.md                guide agent, adapte a l'entreprise
 ├── LESSONS-LEARNED.md       ce qui a casse et ce qu'on a appris
-├── infra/
-│   ├── docker-compose.yml
-│   ├── config/              Caddyfile, init-db.sh
-│   ├── apps/                pages HTML servies sur <prefix>-app.<domain>
-│   └── scripts/             tunnel, scripts d'exploitation
-└── discovery/
-    ├── onboarding/          rapports de visite
-    ├── fiches/              une fiche par logiciel legacy etudie
-    └── prds/                une PRD par POC envisage
+├── bin/spark                seul acces au serveur
+├── workflows/               workflows n8n exportes
+├── sql/                     migrations (role spark_owner)
+├── apps/<nom>/              fronts statiques, servis sur /<nom>/ de l'hote app
+├── discovery/               fiches des logiciels etudies
+└── prd/                     un PRD par POC
 ```
+
+L'infrastructure (`infra/`, `.env`, secrets) vit sur le serveur, pas dans ce dossier.
 
 ---
 
@@ -127,4 +126,4 @@ Chaque entreprise deployee a son propre repo. Convention :
 
 ---
 
-*Spark Templates v1.1 (2026-05-12). Ce repo grandit avec chaque nouveau deploiement.*
+*Spark Templates. Ce repo grandit avec chaque nouveau deploiement.*

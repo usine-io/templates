@@ -33,7 +33,7 @@ if ! gunzip -c "$latest" | docker exec -i "$name" psql -U postgres -q >/dev/null
 fi
 
 fail=0
-for db in n8n nocodb; do
+for db in n8n spark; do
   if docker exec "$name" psql -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$db'" | grep -q 1; then
     tables="$(docker exec "$name" psql -U postgres -d "$db" -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public'" | tr -d '[:space:]')"
     log "base '$db' restaurée : $tables tables (public)"

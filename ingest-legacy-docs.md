@@ -44,7 +44,7 @@ Garder l'inventaire brut (sans fiches détaillées) dans le rapport d'onboarding
 ### Niveau 4 — tests live *(avec accord du client)*
 - [ ] Token API du client + 1 appel test en lecture seule, **jamais en écriture sans validation explicite**
 - [ ] Si on a l'accord : pointer un webhook configurable du logiciel sur un endpoint de test n8n pour capturer 1 vrai payload (puis débrancher tout de suite)
-- [ ] Charger un export CSV dans NocoDB en local pour mesurer le volume et la propreté des données
+- [ ] Charger un export CSV dans une table temporaire de la base `spark` (`bin/spark sql`) pour mesurer le volume et la propreté des données
 
 ---
 
@@ -109,7 +109,7 @@ En 3 phrases : que fait-il pour le client, qui s'en sert, à quelle fréquence.
 **Verdict d'intégration** *(remonter dans le frontmatter `integration_verdict`)* :
 - 🟢 **open** : API ouverte avec scope lecture/écriture, doc claire, auth standard
 - 🟡 **partial** : exports CSV ou API en lecture seule ; on peut faire du polling/import
-- 🔴 **closed** : aucune sortie de données ; il faudra contourner (NocoDB devient source pour le nouveau processus)
+- 🔴 **closed** : aucune sortie de données ; il faudra contourner (une table de la base `spark` devient source pour le nouveau processus)
 
 #### 3.5 Volumes observés
 - Lignes en base actuellement (ordre de grandeur)
@@ -193,4 +193,4 @@ Quand un fait transverse émerge, le promouvoir vers :
 
 ---
 
-*Procédure v1.0 (2026-05-06). À enrichir après chaque ingest réelle (ajouter sources rencontrées, anti-patterns observés).*
+*Procédure v1.0. À enrichir après chaque ingest réelle (ajouter sources rencontrées, anti-patterns observés).*

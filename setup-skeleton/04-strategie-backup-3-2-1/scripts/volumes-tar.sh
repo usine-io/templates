@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # volumes-tar.sh — archive tar.gz des volumes Docker nommés du projet.
 #
-# Complément indispensable au pg-dump : NocoDB stocke ses MÉTADONNÉES dans
-# Postgres mais ses PIÈCES JOINTES dans le volume nocodb_data ; n8n_data porte
-# la clé de chiffrement + binaryData. Donc le dump SQL seul ne suffit pas.
+# Complément du pg-dump : n8n_data porte la clé de chiffrement + binaryData.
+# Donc le dump SQL seul ne suffit pas.
 #
 # Exclusions par défaut :
 #   - postgres_data : couvert (logiquement) par pg-dump ; un tar à chaud serait

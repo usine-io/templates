@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # pg-dump.sh — dump logique de TOUTES les bases + rôles (pg_dumpall) -> .sql.gz.
 #
-# Couvre n8n (workflows, credentials, exécutions) ET les métadonnées NocoDB,
-# qui vivent dans Postgres (NC_DB_JSON). pg_dumpall (et pas pg_dump) car on veut
-# les 3 bases + les rôles en un seul fichier restaurable d'un coup.
+# Couvre n8n (workflows, credentials, exécutions) ET la base métier `spark`.
+# pg_dumpall (et pas pg_dump) car on veut les bases + les rôles en un seul
+# fichier restaurable d'un coup.
 # Auth locale = trust dans le conteneur (pg_hba `local all all trust`) -> pas de
 # mot de passe à manipuler.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
